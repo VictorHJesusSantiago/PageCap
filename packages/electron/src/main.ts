@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain, shell, dialog, Notification } from "electron";
 import path from "path";
+import { pathToFileURL } from "url";
 import { spawn, ChildProcess } from "child_process";
 import crypto from "crypto";
 import fs from "fs";
@@ -14,7 +15,7 @@ let apiProcess: ChildProcess | null = null;
 
 function getEnginePath(): string {
   if (isDev) {
-    return path.join(__dirname, "../../engine");
+    return path.join(__dirname, "../../../engine");
   }
   return path.join(process.resourcesPath, "engine");
 }
@@ -23,17 +24,33 @@ function getUiPath(): string {
   if (isDev) {
     return "http://localhost:5173";
   }
-  return `file://${path.join(__dirname, "../../ui/dist/index.html")}`;
+  return path.resolve(__dirname, "../../ui/dist/index.html");
+}
+
+function isTrustedUiUrl(url: string): boolean {
+  if (isDev) {
+    try {
+      return new URL(url).origin === new URL(getUiPath()).origin;
+    } catch {
+      return false;
+    }
+  }
+  return url === pathToFileURL(getUiPath()).href;
 }
 
 async function startApiServer(): Promise<void> {
   const engineDir = getEnginePath();
   const apiScript = path.join(engineDir, "api.py");
+  const userDataDir = app.getPath("userData");
+  const downloadsDir = path.join(userDataDir, "downloads");
 
   if (!fs.existsSync(apiScript)) {
     console.warn("API script not found at", apiScript);
     return;
   }
+
+  fs.mkdirSync(userDataDir, { recursive: true });
+  fs.mkdirSync(downloadsDir, { recursive: true });
 
   const python = process.platform === "win32" ? "python" : "python3";
 
@@ -45,6 +62,8 @@ async function startApiServer(): Promise<void> {
       env: {
         ...process.env,
         PYTHONUNBUFFERED: "1",
+        PAGECAP_DB_PATH: process.env.PAGECAP_DB_PATH ?? path.join(userDataDir, "pagecap.db"),
+        PAGECAP_DOWNLOADS_DIR: process.env.PAGECAP_DOWNLOADS_DIR ?? downloadsDir,
         PAGECAP_API_TOKEN: API_TOKEN,
         PAGECAP_ALLOW_NULL_ORIGIN: "1",
       },
@@ -94,6 +113,7 @@ function createWindow() {
   });
 
   mainWindow.webContents.on("did-finish-load", () => {
+    if (!mainWindow || !isTrustedUiUrl(mainWindow.webContents.getURL())) return;
     mainWindow?.webContents.executeJavaScript(
       `window.__PAGECAP_API__ = "http://127.0.0.1:${API_PORT}";` +
         `window.__PAGECAP_TOKEN__ = ${JSON.stringify(API_TOKEN)};`,
@@ -105,18 +125,25 @@ function createWindow() {
     return { action: "deny" };
   });
   mainWindow.webContents.on("will-navigate", (event, url) => {
-    const allowed = isDev ? "http://localhost:5173" : "file://";
-    if (!url.startsWith(allowed)) {
+    if (!isTrustedUiUrl(url)) {
       event.preventDefault();
       if (/^https?:\/\//.test(url)) shell.openExternal(url);
     }
   });
+  mainWindow.webContents.on("will-frame-navigate", (details) => {
+    if (!details.isMainFrame || !isTrustedUiUrl(details.url)) {
+      details.preventDefault();
+    }
+  });
+  mainWindow.webContents.on("will-redirect", (event, url) => {
+    if (!isTrustedUiUrl(url)) event.preventDefault();
+  });
 
   if (isDev) {
-    mainWindow.loadURL("http://localhost:5173");
+    mainWindow.loadURL(getUiPath());
     mainWindow.webContents.openDevTools({ mode: "detach" });
   } else {
-    mainWindow.loadFile(path.join(__dirname, "../../ui/dist/index.html"));
+    mainWindow.loadFile(getUiPath());
   }
 
   mainWindow.on("closed", () => { mainWindow = null; });
