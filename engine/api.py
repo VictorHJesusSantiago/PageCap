@@ -254,11 +254,20 @@ def _normalized_path(path: str) -> str:
     return path[len(API_PREFIX):] if path.startswith(API_PREFIX) else path
 
 
+def _constant_time_equals(value: str, expected: str) -> bool:
+    """Compare UTF-8 inputs without letting non-ASCII values raise TypeError."""
+    try:
+        return hmac.compare_digest(value.encode("utf-8"), expected.encode("utf-8"))
+    except UnicodeError:
+        return False
+
+
 def _is_authorized(request: Request) -> bool:
     header = request.headers.get("authorization", "")
     query_token = request.query_params.get("token", "")
-    return hmac.compare_digest(header, f"Bearer {_API_TOKEN}") or (
-        bool(query_token) and hmac.compare_digest(query_token, _API_TOKEN)
+    expected_header = f"Bearer {_API_TOKEN}"
+    return _constant_time_equals(header, expected_header) or (
+        bool(query_token) and _constant_time_equals(query_token, _API_TOKEN)
     )
 
 
@@ -680,7 +689,7 @@ def _websocket_allowed(websocket: WebSocket) -> bool:
     any-origin read of live job state including every extracted filename."""
     if _API_TOKEN:
         token = websocket.query_params.get("token", "")
-        return bool(token) and hmac.compare_digest(token, _API_TOKEN)
+        return bool(token) and _constant_time_equals(token, _API_TOKEN)
 
     origin = websocket.headers.get("origin")
     if origin is None:

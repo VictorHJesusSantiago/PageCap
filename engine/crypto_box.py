@@ -16,8 +16,8 @@ Design:
   - Ciphertext is tagged with a version prefix so plaintext rows written by
     older builds keep decrypting to themselves (transparent lazy migration:
     they re-encrypt the next time they are saved).
-  - If `cryptography` is unavailable the module degrades to a no-op and logs
-    loudly, rather than making credential storage unusable on a partial install.
+  - If `cryptography` is unavailable, writes of non-empty secrets fail closed;
+    credentials are never silently persisted in plaintext.
 """
 from __future__ import annotations
 
@@ -83,14 +83,22 @@ class SecretBox:
         return key
 
     def encrypt(self, plaintext: Optional[str]) -> Optional[str]:
-        if plaintext is None or plaintext == "" or plaintext.startswith(_PREFIX):
+        if plaintext is None or plaintext == "":
             return plaintext
         if not _AVAILABLE:
-            log.warning(
-                "cryptography is not installed — storing a secret in plaintext. "
-                "Run: pip install 'cryptography>=43.0.0'"
+            raise RuntimeError(
+                "cryptography is unavailable; refusing to store a secret in plaintext"
             )
-            return plaintext
+
+        # Do not trust a caller-provided prefix as proof of encryption. Only pass
+        # through an envelope whose AES-GCM tag validates under this key.
+        if plaintext.startswith(_PREFIX):
+            try:
+                self._decrypt_ciphertext(plaintext)
+                return plaintext
+            except Exception:
+                pass
+
         key = self._load_key()
         nonce = secrets.token_bytes(_NONCE_BYTES)
         blob = nonce + AESGCM(key).encrypt(nonce, plaintext.encode("utf-8"), None)
@@ -103,12 +111,19 @@ class SecretBox:
             log.error("Encrypted secret found but cryptography is not installed")
             return None
         try:
-            blob = base64.urlsafe_b64decode(value[len(_PREFIX):])
-            key = self._load_key()
-            return AESGCM(key).decrypt(blob[:_NONCE_BYTES], blob[_NONCE_BYTES:], None).decode("utf-8")
+            return self._decrypt_ciphertext(value)
         except Exception:
             log.error("Failed to decrypt a stored secret (wrong key or tampered data)")
             return None
+
+    def _decrypt_ciphertext(self, value: str) -> str:
+        blob = base64.urlsafe_b64decode(value[len(_PREFIX):])
+        if len(blob) <= _NONCE_BYTES:
+            raise ValueError("Ciphertext is too short")
+        key = self._load_key()
+        return AESGCM(key).decrypt(
+            blob[:_NONCE_BYTES], blob[_NONCE_BYTES:], None
+        ).decode("utf-8")
 
 
 def default_box(db_path: Path) -> SecretBox:
