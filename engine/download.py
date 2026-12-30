@@ -37,6 +37,7 @@ async def download_with_retry(
     max_retries: int = 2,
     backoff_base: float = 0.5,
     on_progress: Optional[ProgressCallback] = None,
+    headers: Optional[dict[str, str]] = None,
 ) -> Optional[DownloadResult]:
     """Streams `url` to `dest`, retrying transient failures with exponential
     backoff (backoff_base * 2**attempt seconds).
@@ -56,7 +57,6 @@ async def download_with_retry(
 
     for attempt in range(max_retries + 1):
         resume_from = dest.stat().st_size if dest.exists() else 0
-        headers = {"Range": f"bytes={resume_from}-"} if resume_from > 0 else {}
         hasher = hashlib.sha256()
         if resume_from > 0:
             with open(dest, "rb") as existing:
@@ -68,7 +68,10 @@ async def download_with_retry(
         mode = "ab" if resume_from > 0 else "wb"
 
         try:
-            async with client.stream("GET", url, headers=headers) as resp:
+            request_headers = dict(headers or {})
+            if resume_from > 0:
+                request_headers["Range"] = f"bytes={resume_from}-"
+            async with client.stream("GET", url, headers=request_headers) as resp:
                 resumed = resume_from > 0 and resp.status_code == 206
                 if resp.status_code == 416:
                     break

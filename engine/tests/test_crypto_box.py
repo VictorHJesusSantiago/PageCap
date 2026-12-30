@@ -40,6 +40,22 @@ def test_already_encrypted_is_not_double_encrypted(box: SecretBox):
     assert box.encrypt(once) == once
 
 
+def test_prefix_looking_plaintext_is_still_encrypted(box: SecretBox):
+    plaintext = "enc:v1:not-a-valid-ciphertext"
+    ciphertext = box.encrypt(plaintext)
+
+    assert ciphertext != plaintext
+    assert box.decrypt(ciphertext) == plaintext
+
+
+def test_missing_crypto_fails_closed(monkeypatch, box: SecretBox):
+    monkeypatch.setattr("crypto_box._AVAILABLE", False)
+
+    with pytest.raises(RuntimeError, match="refusing to store a secret in plaintext"):
+        box.encrypt("secret")
+    assert not box._key_path.exists()
+
+
 def test_legacy_plaintext_decrypts_to_itself(box: SecretBox):
     """Rows written before encryption existed have no prefix and must keep
     working rather than being read as corrupt."""

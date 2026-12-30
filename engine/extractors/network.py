@@ -18,7 +18,7 @@ import httpx
 from playwright.async_api import Page, Request
 
 from models import ExtractedFile
-from utils import unique_filename, build_cookie_header
+from utils import unique_filename, build_cookie_header, safe_referer
 from download import download_with_retry, run_bounded
 
 
@@ -110,9 +110,8 @@ async def extract_via_network(
     if not all_urls:
         return
 
-    headers: dict[str, str] = {"Referer": url}
-    if cookies:
-        headers["Cookie"] = build_cookie_header(cookies)
+    referer = safe_referer(url)
+    headers = {"Referer": referer} if referer else {}
 
     seen: set[str] = set()
     playlists: list[str] = []
@@ -153,9 +152,14 @@ async def extract_via_network(
         ) as client:
 
             async def _fetch_one(media_url: str, filename: str, dest: Path) -> ExtractedFile | None:
+                request_headers = {"Referer": referer} if referer else {}
+                cookie_header = build_cookie_header(cookies or [], media_url)
+                if cookie_header:
+                    request_headers["Cookie"] = cookie_header
                 result = await download_with_retry(
                     client, media_url, dest,
                     min_size_bytes=_MIN_MEDIA_BYTES, max_retries=max_retries,
+                    headers=request_headers,
                 )
                 if result is None:
                     return None
@@ -191,7 +195,10 @@ async def extract_via_network(
         seen.add(filename)
         dest = output_dir / filename
 
-        result = await _ffmpeg_download(pl_url, dest, headers)
+        # ffmpeg reuses custom headers for child HLS/DASH requests, which may
+        # target other origins. Keep session cookies out of this global header.
+        playlist_headers = {"Referer": referer} if referer else {}
+        result = await _ffmpeg_download(pl_url, dest, playlist_headers)
         if result and dest.exists() and dest.stat().st_size > _MIN_MEDIA_BYTES:
             ct = "video/mp4" if out_ext == ".mp4" else "audio/mpeg"
             yield ExtractedFile(

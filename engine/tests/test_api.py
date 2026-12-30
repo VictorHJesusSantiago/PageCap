@@ -119,6 +119,12 @@ def test_401_advertises_bearer_scheme(api):
         assert res.headers["www-authenticate"] == "Bearer"
 
 
+def test_non_ascii_query_token_is_rejected_without_server_error(api):
+    with TestClient(api.app) as client:
+        res = client.get("/v1/jobs", params={"token": "não-é-um-token"})
+        assert res.status_code == 401
+
+
 def test_v1_and_legacy_paths_both_work(api):
     with authed(api) as client:
         assert client.get("/v1/health").status_code == 200
