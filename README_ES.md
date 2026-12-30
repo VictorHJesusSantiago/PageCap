@@ -408,7 +408,7 @@ flowchart LR
 | 🏭 **Registry** | `file_types.REGISTRY`, `_CT_TO_CATEGORIES` en `crawler.py` | Más de 150 tipos de archivo y sus objetivos de conversión se declaran como datos, buscados por extensión, no ramificados en código |
 | 🔌 **Plugin / Punto de Extensión** | `plugins.py` — `load_plugins()` importa cualquier `extract()` en `PAGECAP_PLUGINS_DIR` | Se añaden etapas de extracción de terceros sin tocar el código central, aisladas para que un plugin roto no pueda colapsar un trabajo |
 | 🎯 **Facade** | `auth/credentials.py::apply_credentials`, `auth/cookies.py::load_cookies` | Una llamada en cada caso oculta el llenado de formularios de Playwright, la generación de TOTP, y el parseo de jarras de cookies del navegador detrás de una firma simple |
-| 🛡️ **Guardia de Fallo Cerrado** | `api.py::_is_authorized`, `_websocket_allowed` | Cada ruta excepto `/health*` se deniega a menos que se demuestre autorización; no hay rama de permitir-implícito |
+| 🛡️ **Guardia de Fallo Cerrado** | `api.py::_is_authorized`, `_websocket_allowed` | Las rutas de aplicación requieren autorización; salud y los endpoints de documentación `/docs`, `/openapi.json` y `/redoc` son excepciones |
 | 🧊 **Configuración Inmutable** | `config.py::Settings` — `dataclass` congelada, leída una vez al importar | Evita el bug histórico donde `api.py` y `auth/profiles.py` cada uno leía `os.getenv` de forma independiente y podían discrepar |
 | 🔁 **Strategy** | `converters/*.py` — un módulo por categoría de medios (imagen, documento, datos, fuente, subtítulo, medio) | La lógica de conversión varía completamente por familia de formato; cada convertidor se intercambia por los objetivos declarados en `can_convert_to` |
 | 🌊 **Generador Async / Streaming** | Las funciones extractoras hacen `yield ExtractedFile` a medida que las encuentran | Los archivos aparecen en la UI tan pronto como se encuentran, no después de que toda la página termine de rastrearse |
@@ -516,7 +516,7 @@ PageCap/
 │   └── ADR-002-api-versioning.md             # Por qué cada ruta vive bajo /v1
 │
 ├── 📂 .github/workflows/              # CI: pytest, pip-audit, npm audit, typecheck,
-│   └── ci.yml                         # Vitest + gate de cobertura, 3 builds, build de imagen Docker
+│   └── ci.yml                         # pytest, auditorías de dependencias, typecheck, Vitest y build de npm
 │
 ├── 📄 README.md                       # 🇺🇸 Inglés (primario)
 ├── 📄 README_PT.md                    # 🇧🇷 Português
@@ -640,8 +640,8 @@ Invocado por `converter.py`, que enruta un archivo descargado al módulo correct
 | RN-03 | El rastreo recursivo solo sigue enlaces del mismo dominio que la URL semilla | `extractors/links.py::discover_same_domain_links` |
 | RN-04 | El rastreo recursivo está acotado tanto por `max_depth` como por `max_pages` | Verificado antes de cada obtención de página adicional |
 | RN-05 | Los archivos por debajo de `min_file_size_bytes` o por encima de `max_file_size_bytes` se omiten | Aplicado en la etapa de descarga |
-| RN-06 | Un trabajo se aborta una vez que los bytes totales descargados excederían `max_job_size_bytes` (si está establecido) | Verificado antes de cada descarga de archivo |
-| RN-07 | Los dominios en `blocked_domains` nunca se obtienen, incluso si se descubren al rastrear | Verificado en la capa de red/descarga |
+| RN-06 | `max_job_size_bytes` limita los archivos retenidos por el trabajo | Se verifica después de cada descarga; no limita el uso transitorio de red o disco |
+| RN-07 | `blocked_domains` filtra URLs candidatas reconocidas y enlaces recursivos | La comprobación por netloc exacto no cubre todas las solicitudes del navegador/red ni sustituye un firewall de salida |
 | RN-08 | Cuando `dedupe_by_hash` es verdadero, los archivos idénticos en bytes se registran una vez con `duplicate_of` apuntando al original | Comparación de hash de contenido durante la descarga |
 
 ### 🔐 Reglas de Autenticación
@@ -657,7 +657,7 @@ Invocado por `converter.py`, que enruta un archivo descargado al módulo correct
 
 | # | Regla | Cumplimiento |
 |---|------|-------------|
-| RN-13 | Cada ruta excepto `/health`, `/health/live`, `/health/ready` requiere un token bearer válido a menos que la auth esté explícitamente deshabilitada | `api.py::_is_authorized`, `_UNAUTHENTICATED_PATHS` |
+| RN-13 | Las rutas de aplicación requieren token bearer salvo que la auth esté deshabilitada; salud y documentación de la API son excepciones | `api.py::_is_authorized` exime salud, `/docs`, `/openapi.json` y `/redoc` |
 | RN-14 | `GET /templates` y `GET /schedules` nunca devuelven `password`/`totp_secret`/`cookies_raw` | `models.PUBLIC_EXCLUDE` aplicado vía `model_dump(exclude=...)` |
 | RN-15 | `GET /credentials` nunca devuelve la contraseña almacenada ni el secreto TOTP, nunca | `exclude={"password","totp_secret"}` explícito |
 | RN-16 | La fila de BD de un trabajo cancelado se conserva (no se elimina) para que su historial permanezca inspeccionable; solo la evicción por TTL lo elimina | `DELETE /v1/jobs/{id}` establece el estado, no elimina la fila |
@@ -970,7 +970,7 @@ stateDiagram-v2
 
 | Control | Implementación | Efecto |
 |---------|-----------------|--------|
-| 🔑 **Token bearer obligatorio** | `resolve_api_token()`; autogenerado y persistido en `.pagecap_token` (0600) si no está definido | Cada ruta excepto `/health*` rechaza solicitudes no autenticadas por defecto (ADR-001) |
+| 🔑 **Token bearer obligatorio** | `resolve_api_token()`; autogenerado y persistido en `.pagecap_token` (0600) si no está definido | Las rutas protegidas de la aplicación rechazan solicitudes no autenticadas por defecto; salud y documentación de la API son excepciones (ADR-001) |
 | ⏱️ **Comparación en tiempo constante** | `hmac.compare_digest` en `_is_authorized` y `_websocket_allowed` | Previene la adivinanza de tokens basada en temporización |
 | 🌐 **CORS restringido** | `allow_origin_regex` limitado a `localhost`/`127.0.0.1`; el origen `null` solo se permite mediante opt-in explícito | Impide que sitios web arbitrarios lean la API local en configuraciones normales |
 | 🔌 **Auth de WebSocket repetida manualmente** | `_websocket_allowed()` reverifica el token/origen ya que Starlette omite el middleware HTTP para el ámbito ws | Cierra la brecha exacta que identifica el ADR-001: `/ws` no está cubierto implícitamente por el middleware HTTP |
@@ -1079,7 +1079,7 @@ python cli.py token --show
 | Objetivos de Electron | NSIS (Windows), DMG (macOS), AppImage (Linux) | `packages/electron/package.json::build` |
 | Recurso del motor empaquetado | `engine/` copiado excluyendo cachés, BD, secretos y pruebas | `extraResources.filter` |
 | Puerto predeterminado del motor | `8765` | `cli.py::server`, scripts de `package.json` |
-| Contenedor del motor | `engine/Dockerfile` | Construido y probado en CI |
+| Contenedor del motor | `engine/Dockerfile` | Existe; el workflow actual de CI no lo construye |
 
 ---
 
@@ -1115,7 +1115,6 @@ flowchart TB
         C3["npm audit"]
         C4["tsc --noEmit x3"]
         C5["vitest run --coverage"]
-        C6["docker build engine/Dockerfile"]
     end
 
     P1 & P2 & P3 & P4 --> C1
@@ -1184,7 +1183,7 @@ npm run test:ui
 
 </details>
 
-## 📊 Métricas & Monitoreo
+## 📊 Métricas & Monitorización
 
 <details>
 <summary>▶️ <strong>Haga clic para expandir / contraer esta sección</strong></summary>

@@ -402,7 +402,7 @@ flowchart LR
 | 🏭 **Registry** | `file_types.REGISTRY`, `_CT_TO_CATEGORIES` em `crawler.py` | 150+ tipos de arquivo e seus alvos de conversão são declarados como dados, consultados por extensão, não ramificados em código |
 | 🔌 **Plugin / Extension Point** | `plugins.py` — `load_plugins()` importa qualquer `extract()` em `PAGECAP_PLUGINS_DIR` | Estágios de extração de terceiros são adicionados sem tocar no código central, isolados para que um plugin quebrado não derrube um job |
 | 🎯 **Facade** | `auth/credentials.py::apply_credentials`, `auth/cookies.py::load_cookies` | Uma chamada cada esconde preenchimento de formulário via Playwright, geração de TOTP e parsing de cookie jar de browser atrás de uma assinatura simples |
-| 🛡️ **Fail-Closed Guard** | `api.py::_is_authorized`, `_websocket_allowed` | Toda rota exceto `/health*` é negada a menos que a autorização seja comprovada; não há ramo de permissão implícita |
+| 🛡️ **Fail-Closed Guard** | `api.py::_is_authorized`, `_websocket_allowed` | Rotas da aplicação exigem autorização; health e os endpoints de documentação `/docs`, `/openapi.json` e `/redoc` são exceções |
 | 🧊 **Configuração Imutável** | `config.py::Settings` — `dataclass` congelada, lida uma vez no import | Evita o bug histórico em que `api.py` e `auth/profiles.py` liam `os.getenv` independentemente e podiam divergir |
 | 🔁 **Strategy** | `converters/*.py` — um módulo por categoria de mídia (image, document, data, font, subtitle, media) | A lógica de conversão varia completamente por família de formato; cada converter é trocado pelos alvos declarados em `can_convert_to` |
 | 🌊 **Async Generator / Streaming** | Funções extractor fazem `yield ExtractedFile` conforme encontram | Arquivos aparecem na UI assim que são encontrados, não depois que a página inteira termina de ser percorrida |
@@ -510,7 +510,7 @@ PageCap/
 │   └── ADR-002-api-versioning.md             # Por que toda rota vive sob /v1
 │
 ├── 📂 .github/workflows/              # CI: pytest, pip-audit, npm audit, typecheck,
-│   └── ci.yml                         # Vitest + gate de cobertura, 3 builds, build da imagem Docker
+│   └── ci.yml                         # pytest, auditorias de dependências, typecheck, Vitest e build npm
 │
 ├── 📄 README.md                       # 🇺🇸 English (primário)
 ├── 📄 README_PT.md                    # 🇧🇷 Português
@@ -634,8 +634,8 @@ O `main.ts` do `@pagecap/electron` inicia o engine Python como processo filho ao
 | RN-03 | O crawling recursivo só segue links no mesmo domínio da URL semente | `extractors/links.py::discover_same_domain_links` |
 | RN-04 | O crawling recursivo é limitado tanto por `max_depth` quanto por `max_pages` | Verificado antes de cada busca de página adicional |
 | RN-05 | Arquivos abaixo de `min_file_size_bytes` ou acima de `max_file_size_bytes` são ignorados | Aplicado no estágio de download |
-| RN-06 | Um job aborta assim que o total de bytes baixados excederia `max_job_size_bytes` (se definido) | Verificado antes de cada download de arquivo |
-| RN-07 | Domínios em `blocked_domains` nunca são buscados, mesmo que descobertos pelo crawling | Verificado na camada de rede/download |
+| RN-06 | `max_job_size_bytes` limita os arquivos retidos pelo job | Verificado depois de cada download; não limita o uso transitório de rede ou disco |
+| RN-07 | `blocked_domains` filtra URLs candidatas reconhecidas e links recursivos | A checagem por netloc exato não cobre todas as requisições do browser/rede nem substitui um firewall de saída |
 | RN-08 | Quando `dedupe_by_hash` é verdadeiro, arquivos idênticos byte a byte são registrados uma vez, com `duplicate_of` apontando para o original | Comparação de hash de conteúdo durante o download |
 
 ### 🔐 Regras de Autenticação
@@ -651,7 +651,7 @@ O `main.ts` do `@pagecap/electron` inicia o engine Python como processo filho ao
 
 | # | Regra | Aplicação |
 |---|------|-------------|
-| RN-13 | Toda rota exceto `/health`, `/health/live`, `/health/ready` exige um token bearer válido, a menos que a auth esteja explicitamente desligada | `api.py::_is_authorized`, `_UNAUTHENTICATED_PATHS` |
+| RN-13 | Rotas da aplicação exigem token bearer, salvo quando a auth está desligada; health e documentação da API são exceções | `api.py::_is_authorized` isenta health, `/docs`, `/openapi.json` e `/redoc` |
 | RN-14 | `GET /templates` e `GET /schedules` nunca retornam `password`/`totp_secret`/`cookies_raw` | `models.PUBLIC_EXCLUDE` aplicado via `model_dump(exclude=...)` |
 | RN-15 | `GET /credentials` nunca retorna a senha armazenada ou o segredo TOTP, jamais | `exclude={"password","totp_secret"}` explícito |
 | RN-16 | A linha no banco de um job cancelado é mantida (não apagada), para que seu histórico continue inspecionável; apenas a eviction por TTL a remove | `DELETE /v1/jobs/{id}` altera o status, não apaga a linha |
@@ -964,7 +964,7 @@ stateDiagram-v2
 
 | Controle | Implementação | Efeito |
 |---------|-----------------|--------|
-| 🔑 **Token bearer obrigatório** | `resolve_api_token()`; gerado e persistido automaticamente em `.pagecap_token` (0600) se não definido | Toda rota exceto `/health*` rejeita requisições não autenticadas por padrão (ADR-001) |
+| 🔑 **Token bearer obrigatório** | `resolve_api_token()`; gerado e persistido automaticamente em `.pagecap_token` (0600) se não definido | Rotas protegidas da aplicação rejeitam requisições não autenticadas por padrão; health e documentação da API são exceções (ADR-001) |
 | ⏱️ **Comparação em tempo constante** | `hmac.compare_digest` em `_is_authorized` e `_websocket_allowed` | Evita adivinhação de token por timing |
 | 🌐 **CORS restrito** | `allow_origin_regex` limitado a `localhost`/`127.0.0.1`; origem `null` só permitida via opt-in explícito | Impede que sites arbitrários leiam a API local em configurações normais |
 | 🔌 **Auth de WebSocket repetida manualmente** | `_websocket_allowed()` reverifica token/origem, já que o Starlette pula o middleware HTTP no escopo ws | Fecha exatamente a brecha identificada pelo ADR-001: `/ws` não é coberto implicitamente pelo middleware HTTP |
@@ -1073,7 +1073,7 @@ python cli.py token --show
 | Alvos do Electron | NSIS (Windows), DMG (macOS), AppImage (Linux) | `packages/electron/package.json::build` |
 | Recurso do engine empacotado | `engine/` copiado excluindo caches, DB, segredos e testes | `extraResources.filter` |
 | Porta padrão do engine | `8765` | `cli.py::server`, scripts do `package.json` |
-| Container do engine | `engine/Dockerfile` | Construído e testado (smoke test) no CI |
+| Container do engine | `engine/Dockerfile` | Existe; o workflow atual de CI não o constrói |
 
 ---
 
@@ -1109,7 +1109,6 @@ flowchart TB
         C3["npm audit"]
         C4["tsc --noEmit x3"]
         C5["vitest run --coverage"]
-        C6["docker build engine/Dockerfile"]
     end
 
     P1 & P2 & P3 & P4 --> C1

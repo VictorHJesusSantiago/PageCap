@@ -408,7 +408,7 @@ flowchart LR
 | 🏭 **Registry** | `file_types.REGISTRY`, `_CT_TO_CATEGORIES` in `crawler.py` | 150+ file types and their conversion targets are declared as data, looked up by extension, not branched on in code |
 | 🔌 **Plugin / Extension Point** | `plugins.py` — `load_plugins()` imports any `extract()` in `PAGECAP_PLUGINS_DIR` | Third-party extraction stages are added without touching core code, isolated so a broken plugin cannot crash a job |
 | 🎯 **Facade** | `auth/credentials.py::apply_credentials`, `auth/cookies.py::load_cookies` | One call each hides Playwright form-fill, TOTP generation, and browser-cookie-jar parsing behind a simple signature |
-| 🛡️ **Fail-Closed Guard** | `api.py::_is_authorized`, `_websocket_allowed` | Every route except `/health*` is denied unless proven authorized; there is no implicit-allow branch |
+| 🛡️ **Fail-Closed Guard** | `api.py::_is_authorized`, `_websocket_allowed` | Application routes require authorization; health and the `/docs`, `/openapi.json`, and `/redoc` documentation endpoints are exempt |
 | 🧊 **Immutable Configuration** | `config.py::Settings` — frozen `dataclass`, read once at import | Prevents the historical bug where `api.py` and `auth/profiles.py` each read `os.getenv` independently and could disagree |
 | 🔁 **Strategy** | `converters/*.py` — one module per media category (image, document, data, font, subtitle, media) | Conversion logic varies completely per format family; each converter is swapped in by declared `can_convert_to` targets |
 | 🌊 **Async Generator / Streaming** | Extractor functions `yield ExtractedFile` as they find them | Files appear in the UI as soon as they are found, not after the whole page finishes crawling |
@@ -516,7 +516,7 @@ PageCap/
 │   └── ADR-002-api-versioning.md             # Why every route lives under /v1
 │
 ├── 📂 .github/workflows/              # CI: pytest, pip-audit, npm audit, typecheck,
-│   └── ci.yml                         # Vitest + coverage gate, 3 builds, Docker image build
+│   └── ci.yml                         # pytest, dependency scans, typecheck, Vitest, and npm workspace build
 │
 ├── 📄 README.md                       # 🇺🇸 English (primary)
 ├── 📄 README_PT.md                    # 🇧🇷 Português
@@ -640,8 +640,8 @@ Invoked by `converter.py`, which routes a downloaded file to the right module by
 | BR-03 | Recursive crawling only follows links on the same domain as the seed URL | `extractors/links.py::discover_same_domain_links` |
 | BR-04 | Recursive crawling is bounded by both `max_depth` and `max_pages` | Checked before each additional page fetch |
 | BR-05 | Files below `min_file_size_bytes` or above `max_file_size_bytes` are skipped | Enforced in the download stage |
-| BR-06 | A job aborts once total downloaded bytes would exceed `max_job_size_bytes` (if set) | Checked before each file download |
-| BR-07 | Domains in `blocked_domains` are never fetched, even if discovered by crawling | Checked in the network/download layer |
+| BR-06 | `max_job_size_bytes` limits files retained by the job | Checked after each file is downloaded; it does not cap transient network or disk use |
+| BR-07 | `blocked_domains` filters recognized candidate URLs and recursive links | Exact-netloc checks do not cover every browser/network request and are not an egress firewall |
 | BR-08 | When `dedupe_by_hash` is true, byte-identical files are recorded once with `duplicate_of` pointing at the original | Content-hash comparison during download |
 
 ### 🔐 Authentication Rules
@@ -657,7 +657,7 @@ Invoked by `converter.py`, which routes a downloaded file to the right module by
 
 | # | Rule | Enforcement |
 |---|------|-------------|
-| BR-13 | Every route except `/health`, `/health/live`, `/health/ready` requires a valid bearer token unless auth is explicitly disabled | `api.py::_is_authorized`, `_UNAUTHENTICATED_PATHS` |
+| BR-13 | Application routes require a valid bearer token unless auth is explicitly disabled; health and API documentation endpoints are exempt | `api.py::_is_authorized` exempts health, `/docs`, `/openapi.json`, and `/redoc` |
 | BR-14 | `GET /templates` and `GET /schedules` never return `password`/`totp_secret`/`cookies_raw` | `models.PUBLIC_EXCLUDE` applied via `model_dump(exclude=...)` |
 | BR-15 | `GET /credentials` never returns the stored password or TOTP secret, ever | Explicit `exclude={"password","totp_secret"}` |
 | BR-16 | A cancelled job's DB row is kept (not deleted) so its history stays inspectable; only TTL eviction removes it | `DELETE /v1/jobs/{id}` sets status, does not delete the row |
@@ -970,7 +970,7 @@ stateDiagram-v2
 
 | Control | Implementation | Effect |
 |---------|-----------------|--------|
-| 🔑 **Mandatory bearer token** | `resolve_api_token()`; auto-generated and persisted to `.pagecap_token` (0600) if unset | Every route except `/health*` rejects unauthenticated requests by default (ADR-001) |
+| 🔑 **Mandatory bearer token** | `resolve_api_token()`; auto-generated and persisted to `.pagecap_token` (0600) if unset | Protected application routes reject unauthenticated requests by default; health and API documentation endpoints are exempt (ADR-001) |
 | ⏱️ **Constant-time comparison** | `hmac.compare_digest` in `_is_authorized` and `_websocket_allowed` | Prevents timing-based token guessing |
 | 🌐 **Scoped CORS** | `allow_origin_regex` limited to `localhost`/`127.0.0.1`; `null` origin only allowed via explicit opt-in | Stops arbitrary websites from reading the local API in normal configurations |
 | 🔌 **WebSocket auth repeated manually** | `_websocket_allowed()` re-checks token/origin since Starlette skips HTTP middleware for the ws scope | Closes the exact gap ADR-001 identified: `/ws` is not implicitly covered by HTTP middleware |
@@ -1079,7 +1079,7 @@ python cli.py token --show
 | Electron targets | NSIS (Windows), DMG (macOS), AppImage (Linux) | `packages/electron/package.json::build` |
 | Bundled engine resource | `engine/` copied excluding caches, DB, secrets, and tests | `extraResources.filter` |
 | Engine default port | `8765` | `cli.py::server`, `package.json` scripts |
-| Engine container | `engine/Dockerfile` | Built and smoke-tested in CI |
+| Engine container | `engine/Dockerfile` | Present; the current CI workflow does not build it |
 
 ---
 
@@ -1115,7 +1115,6 @@ flowchart TB
         C3["npm audit"]
         C4["tsc --noEmit x3"]
         C5["vitest run --coverage"]
-        C6["docker build engine/Dockerfile"]
     end
 
     P1 & P2 & P3 & P4 --> C1
