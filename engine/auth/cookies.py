@@ -93,9 +93,7 @@ async def load_cookies(
 ) -> int:
     """Add cookies to a Playwright context. Returns number of cookies added."""
     parsed = urlparse(url)
-    domain = parsed.netloc.split("@")[-1].split(":")[0]
-    if domain.startswith("www."):
-        domain = domain[len("www."):]
+    domain = parsed.hostname or ""
 
     cookies: list[dict] = []
 

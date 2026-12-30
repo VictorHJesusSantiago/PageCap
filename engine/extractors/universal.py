@@ -18,7 +18,7 @@ from playwright.async_api import Page
 
 from models import ExtractedFile
 from file_types import ALL_EXTENSIONS, mime_of, get_info, category_of
-from utils import unique_filename, build_cookie_header
+from utils import unique_filename, build_cookie_header, safe_referer
 from extractors.links import auto_scroll
 from download import download_with_retry, run_bounded, sort_by_priority
 import security
@@ -248,9 +248,8 @@ async def extract_universal(
 
     candidates = [u for u in all_candidate_urls if _should_download(u)][:max_files]
 
-    headers: dict[str, str] = {"Referer": url}
-    if cookies:
-        headers["Cookie"] = build_cookie_header(cookies)
+    referer = safe_referer(url)
+    headers = {"Referer": referer} if referer else {}
 
     seen_filenames: set[str] = set(already_seen)
 
@@ -282,8 +281,12 @@ async def extract_universal(
 
         async def _fetch_one(candidate: str, filename: str, dest: Path) -> ExtractedFile | None:
             ext = Path(filename).suffix.lower()
+            request_headers = {"Referer": referer} if referer else {}
+            cookie_header = build_cookie_header(cookies or [], candidate)
+            if cookie_header:
+                request_headers["Cookie"] = cookie_header
             try:
-                head = await client.head(candidate)
+                head = await client.head(candidate, headers=request_headers)
                 if head.status_code not in (200, 206):
                     return None
                 content_len = int(head.headers.get("content-length", "0"))
@@ -314,6 +317,7 @@ async def extract_universal(
                 max_size_bytes=max_file_size_bytes,
                 max_retries=max_retries,
                 on_progress=progress_cb,
+                headers=request_headers,
             )
             if result is None:
                 return None

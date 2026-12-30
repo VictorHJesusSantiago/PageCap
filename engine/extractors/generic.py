@@ -15,7 +15,7 @@ import httpx
 from playwright.async_api import Page
 
 from models import ExtractedFile
-from utils import unique_filename, build_cookie_header
+from utils import unique_filename, build_cookie_header, safe_referer
 from download import download_with_retry, run_bounded
 
 
@@ -115,9 +115,8 @@ async def extract_generic_media(
     if not filtered:
         return
 
-    headers = {"Referer": url}
-    if cookies:
-        headers["Cookie"] = build_cookie_header(cookies)
+    referer = safe_referer(url)
+    headers = {"Referer": referer} if referer else {}
 
     seen: set[str] = set()
     jobs: list[tuple[str, str, Path]] = []
@@ -135,7 +134,13 @@ async def extract_generic_media(
     ) as client:
 
         async def _fetch_one(media_url: str, filename: str, dest: Path) -> ExtractedFile | None:
-            result = await download_with_retry(client, media_url, dest, max_retries=max_retries)
+            request_headers = {"Referer": referer} if referer else {}
+            cookie_header = build_cookie_header(cookies or [], media_url)
+            if cookie_header:
+                request_headers["Cookie"] = cookie_header
+            result = await download_with_retry(
+                client, media_url, dest, max_retries=max_retries, headers=request_headers
+            )
             if result is None:
                 return None
             return ExtractedFile(
